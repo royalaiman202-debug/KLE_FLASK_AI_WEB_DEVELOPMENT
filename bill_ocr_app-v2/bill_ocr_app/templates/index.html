@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LFM Bill OCR & NER Extractor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-6">
+    <div class="max-w-5xl mx-auto space-y-8">
+        
+        <!-- Header -->
+        <div class="border-b border-slate-800 pb-4 flex justify-between items-center">
+            <div>
+                <h1 class="text-2xl font-bold text-emerald-400">Bill OCR & NER Studio</h1>
+                <p class="text-sm text-slate-400">Powered by Local LM Studio (LFM Vision) + SQLite Metadata Storage</p>
+            </div>
+            <span class="px-3 py-1 text-xs rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700">
+                LM Studio: localhost:1234
+            </span>
+        </div>
+
+        <!-- Upload & Prompt Form -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-900 p-6 rounded-xl border border-slate-800">
+            <form id="uploadForm" class="space-y-4">
+                <div>
+                    <label class="block text-sm font-medium text-slate-300 mb-2">1. Upload Bill / Receipt Image</label>
+                    <input type="file" id="bill_image" name="bill_image" accept="image/*" required
+                        class="block w-full text-sm text-slate-300 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-emerald-600 file:text-white hover:file:bg-emerald-500 cursor-pointer bg-slate-800 rounded-lg border border-slate-700">
+                </div>
+
+                <div>
+                    <label class="block text-sm font-medium text-slate-300 mb-2">2. Additional Processing Request (Optional)</label>
+                    <textarea id="user_prompt" name="user_prompt" rows="3"
+                        placeholder="e.g., Extract all items, calculate tax percentage, check for duplicate charges, or format as JSON..."
+                        class="w-full p-3 rounded-lg bg-slate-800 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"></textarea>
+                </div>
+
+                <button type="submit" id="submitBtn"
+                    class="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 font-semibold rounded-lg transition">
+                    Extract NER & Save to Database
+                </button>
+            </form>
+
+            <!-- Image Preview & Metadata Box -->
+            <div class="flex flex-col justify-between bg-slate-950 p-4 rounded-lg border border-slate-800">
+                <div class="flex items-center justify-center h-48 overflow-hidden rounded bg-slate-900 mb-3">
+                    <img id="previewImg" src="" alt="Preview" class="hidden max-h-48 object-contain">
+                    <span id="previewPlaceholder" class="text-xs text-slate-500">Image preview will appear here</span>
+                </div>
+                <div id="metaBox" class="text-xs text-slate-400 space-y-1 hidden">
+                    <p><strong class="text-slate-200">File:</strong> <span id="metaName"></span></p>
+                    <p><strong class="text-slate-200">Size / Dimensions:</strong> <span id="metaSize"></span></p>
+                    <p><strong class="text-slate-200">Saved At:</strong> <span id="metaTime"></span></p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Live NER Output -->
+        <div id="resultSection" class="hidden bg-slate-900 p-6 rounded-xl border border-emerald-800/60 space-y-3">
+            <h2 class="text-lg font-semibold text-emerald-400">Extracted NER & Custom Analysis</h2>
+            <pre id="nerOutput" class="whitespace-pre-wrap text-sm text-slate-200 bg-slate-950 p-4 rounded-lg border border-slate-800 font-mono"></pre>
+        </div>
+
+        <!-- Database Records History -->
+        <div class="space-y-4">
+            <h2 class="text-lg font-semibold text-slate-200">Stored Bills & Metadata Database ({{ records|length }})</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {% for row in records %}
+                <div class="bg-slate-900 p-4 rounded-xl border border-slate-800 flex gap-4">
+                    <img src="{{ url_for('static', filename=row['file_path']) }}" alt="Bill"
+                         class="w-24 h-28 object-cover rounded border border-slate-700 shrink-0">
+                    <div class="text-xs space-y-1 overflow-hidden">
+                        <p class="font-bold text-emerald-400 truncate">#{{ row['id'] }} - {{ row['original_filename'] }}</p>
+                        <p class="text-slate-400">{{ row['image_dimensions'] }} | {{ row['file_size_kb'] }} KB | {{ row['mime_type'] }}</p>
+                        <p class="text-slate-500">Uploaded: {{ row['uploaded_at'] }}</p>
+                        {% if row['user_instruction'] %}
+                        <p class="text-amber-300 truncate">Task: {{ row['user_instruction'] }}</p>
+                        {% endif %}
+                        <details class="pt-1">
+                            <summary class="cursor-pointer text-slate-300 hover:text-white">View Extracted NER</summary>
+                            <pre class="mt-2 p-2 bg-slate-950 rounded text-[11px] whitespace-pre-wrap max-h-40 overflow-y-auto text-slate-300">{{ row['ner_result'] }}</pre>
+                        </details>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const fileInput = document.getElementById('bill_image');
+        const previewImg = document.getElementById('previewImg');
+        const previewPlaceholder = document.getElementById('previewPlaceholder');
+
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                previewImg.src = URL.createObjectURL(file);
+                previewImg.classList.remove('hidden');
+                previewPlaceholder.classList.add('hidden');
+            }
+        });
+
+        document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('submitBtn');
+            btn.disabled = true;
+            btn.textContent = "Processing with LFM Model in LM Studio...";
+
+            const formData = new FormData(e.target);
+
+            try {
+                const res = await fetch('/process-bill', { method: 'POST', body: formData });
+                const data = await res.json();
+
+                if (!res.ok) {
+                    alert(data.error || "Something went wrong.");
+                } else {
+                    document.getElementById('resultSection').classList.remove('hidden');
+                    document.getElementById('nerOutput').textContent = data.ner_result;
+
+                    document.getElementById('metaBox').classList.remove('hidden');
+                    document.getElementById('metaName').textContent = data.metadata.original_filename;
+                    document.getElementById('metaSize').textContent = `${data.metadata.file_size_kb} KB (${data.metadata.dimensions})`;
+                    document.getElementById('metaTime').textContent = data.metadata.uploaded_at;
+                }
+            } catch (err) {
+                alert("Error connecting to Flask server: " + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "Extract NER & Save to Database";
+            }
+        });
+    </script>
+</body>
+</html>
